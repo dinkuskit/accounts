@@ -44,6 +44,11 @@ export interface SignInCodeRecord {
   issuedAt: number;
   expiresAt: number;
   used: boolean;
+  /**
+   * Identifies this issuance. Absent on rows stored before the field existed;
+   * those rows still sign in, and a refused resend writes the previous row back as it was.
+   */
+  codeId?: string;
 }
 
 export interface SessionRecord {
@@ -131,6 +136,66 @@ function email(input: unknown, keys: string) {
 }
 
 /**
+ * A wrong code rewrites the row once per try. A refused send re-reads past those revisions,
+ * then stops rather than write over whatever the row has become.
+ */
+const RESTORE_ATTEMPTS = CODE_TRIES + 3;
+
+/**
+ * True when the sender may already have accepted the message. A timeout or abort is that case:
+ * the provider can accept the message and only then stop answering. A definite refusal is not.
+ */
+function deliveryMayHaveBeenAccepted(error: unknown): boolean {
+  if (isRecord(error) && error.accepted === false) return false;
+  if (isRecord(error) && error.accepted === true) return true;
+  if (!(error instanceof Error)) return false;
+  if (error.name === "AbortError" || error.name === "TimeoutError") return true;
+  return /timed out|timeout/i.test(error.message);
+}
+
+/** The stored row is still the unused issuance `replacement` wrote, even if a wrong try counted. */
+function sameUnusedReplacement(current: SignInCodeRecord, replacement: SignInCodeRecord): boolean {
+  return current.used === false
+    && current.emailKey === replacement.emailKey
+    && current.codeId === replacement.codeId
+    && current.verifier === replacement.verifier
+    && current.issuedAt === replacement.issuedAt
+    && current.expiresAt === replacement.expiresAt
+    && Number.isSafeInteger(current.tries)
+    && current.tries >= replacement.tries;
+}
+
+/**
+ * Puts the previous code back when this send was refused before acceptance.
+ * A send that timed out, or that reports the message was accepted, still restores only
+ * when the row is the revision just written. A later resend or a used code is left alone.
+ */
+async function undoUndeliveredCode(
+  codes: Collection<SignInCodeRecord>,
+  emailKey: string,
+  writtenRevision: string,
+  replacement: SignInCodeRecord,
+  previous: SignInCodeRecord | undefined,
+  ambiguous: boolean,
+): Promise<void> {
+  const restored: SignInCodeRecord = previous ?? { ...replacement, issuedAt: 0, expiresAt: 0, used: true };
+  if (ambiguous) {
+    await codes.compareAndSet(emailKey, writtenRevision, restored);
+    return;
+  }
+  let expected: string | null = writtenRevision;
+  for (let attempt = 0; attempt < RESTORE_ATTEMPTS; attempt += 1) {
+    if (expected === null) {
+      const current = await codes.getVersioned(emailKey);
+      if (!current || !sameUnusedReplacement(current.value, replacement)) return;
+      expected = current.revision;
+    }
+    if ((await codes.compareAndSet(emailKey, expected, restored)).applied) return;
+    expected = null;
+  }
+}
+
+/**
  * Emails a 6-digit code. It answers the same whether or not the address has signed in before,
  * so the form never tells a stranger who shops here.
  */
@@ -143,8 +208,10 @@ export function startSignIn(store: SignInStore, host: SignInHost, input: unknown
     if (existing && now - existing.value.issuedAt < CODE_COOLDOWN_SECONDS) refuse("RATE_LIMITED");
     const code = (host.newCode ?? randomSixDigitCode)();
     if (!/^[0-9]{6}$/.test(code)) refuse("UNAVAILABLE");
+    const codeId = crypto.randomUUID();
+    if (!codeId.trim()) refuse("UNAVAILABLE");
     const record: SignInCodeRecord = {
-      emailKey, verifier: await sha256Hex(`${emailKey}:${code}`), tries: 0, issuedAt: now, expiresAt: now + CODE_LIFETIME_SECONDS, used: false,
+      emailKey, codeId, verifier: await sha256Hex(`${emailKey}:${code}`), tries: 0, issuedAt: now, expiresAt: now + CODE_LIFETIME_SECONDS, used: false,
     };
     const written = await store.codes.compareAndSet(emailKey, existing?.revision ?? null, record);
     if (!written.applied) refuse("CONTENTION");
@@ -154,9 +221,11 @@ export function startSignIn(store: SignInStore, host: SignInHost, input: unknown
         subject: `Your ${host.storeName} sign-in code: ${code}`,
         text: `Your ${host.storeName} sign-in code is ${code}. It expires in 10 minutes. If you did not ask for it, you can ignore this email.`,
       });
-    } catch {
-      // A code that was never delivered must not hold the 30-second wait or be usable.
-      await store.codes.compareAndSet(emailKey, written.revision, existing?.value ?? { ...record, issuedAt: 0, expiresAt: 0, used: true }).catch(() => {});
+    } catch (error) {
+      // A code that was never delivered must not hold the 30-second wait or replace one that was.
+      await undoUndeliveredCode(
+        store.codes, emailKey, written.revision, record, existing?.value, deliveryMayHaveBeenAccepted(error),
+      ).catch(() => {});
       refuse("EMAIL_UNAVAILABLE");
     }
     return { ok: true as const, email: address, expiresAt: iso(record.expiresAt) };

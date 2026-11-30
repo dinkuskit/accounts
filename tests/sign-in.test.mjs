@@ -1,8 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import plugin from "../dist/plugin.mjs";
 
 import { call, codeIn, collection, sameSite, SESSION_HEADER, SITE, signIn, store } from "./support.mjs";
+
+const declined = () => new Error("The email provider declined the message before accepting it");
+const codeRow = ctx => ctx.storage.sign_in_codes.rows.get("pat@example.test").value;
+const sha256 = text => createHash("sha256").update(text).digest("hex");
+function timedOut() {
+  const error = new Error("SMTP operation timed out after 25000ms");
+  error.name = "TimeoutError";
+  return error;
+}
 
 test("the plugin has the admin route and five public shopper routes", () => {
   assert.deepEqual(Object.keys(plugin.routes).sort(), ["account", "admin", "session", "sign-in/start", "sign-in/verify", "sign-out"]);
@@ -192,4 +202,265 @@ test("clean-up never deletes a code that was replaced after it looked", async t 
   assert.equal(codes.rows.size, 1, "the new code survives");
   const verified = await call(ctx, "sign-in/verify", { input: { email: "pat@example.test", code: codeIn(sent.at(-1)) } });
   assert.equal(verified.ok, true);
+});
+
+test("a refused resend keeps the delivered code when the shopper tries it while the resend is pending", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-22T12:00:00Z") });
+  const { ctx, sent } = store();
+  const started = await call(ctx, "sign-in/start", { input: { email: "pat@example.test" } });
+  assert.equal(started.ok, true);
+  const delivered = structuredClone(ctx.storage.sign_in_codes.rows.get("pat@example.test").value);
+  const first = codeIn(sent[0]);
+  t.mock.timers.tick(31_000);
+  ctx.email = {
+    send: async () => {
+      const pending = ctx.storage.sign_in_codes.rows.get("pat@example.test");
+      assert.notEqual(pending.value.verifier, delivered.verifier, "the replacement is stored before delivery");
+      const attempt = await call(ctx, "sign-in/verify", { input: { email: "pat@example.test", code: first } });
+      assert.equal(attempt.error.code, "CODE_INVALID");
+      const bumped = ctx.storage.sign_in_codes.rows.get("pat@example.test");
+      assert.equal(bumped.value.tries, 1);
+      assert.notEqual(bumped.revision, pending.revision, "the overlapping try moves the storage revision");
+      throw declined();
+    },
+  };
+  const resend = await call(ctx, "sign-in/start", { input: { email: "pat@example.test" } });
+  assert.equal(resend.error.code, "EMAIL_UNAVAILABLE");
+  assert.equal(sent.length, 1, "the declined resend accepts no message");
+  assert.deepEqual(codeRow(ctx), delivered);
+  const verified = await call(ctx, "sign-in/verify", { input: { email: "pat@example.test", code: first } });
+  assert.equal(verified.ok, true);
+  const after = codeRow(ctx);
+  assert.equal(after.tries, 1, "only the successful try is counted against the original code");
+  assert.equal(after.expiresAt, delivered.expiresAt);
+});
+
+test("a refused resend restores the delivered code when no try overlaps it", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-22T12:00:00Z") });
+  const { ctx, sent } = store();
+  await call(ctx, "sign-in/start", { input: { email: "pat@example.test" } });
+  const delivered = structuredClone(codeRow(ctx));
+  const first = codeIn(sent[0]);
+  t.mock.timers.tick(31_000);
+  ctx.email = { send: async () => { throw declined(); } };
+  assert.equal((await call(ctx, "sign-in/start", { input: { email: "pat@example.test" } })).error.code, "EMAIL_UNAVAILABLE");
+  assert.equal(sent.length, 1);
+  assert.deepEqual(codeRow(ctx), delivered);
+  assert.equal((await call(ctx, "sign-in/verify", { input: { email: "pat@example.test", code: first } })).ok, true);
+  assert.equal(codeRow(ctx).tries, 1);
+  assert.equal(codeRow(ctx).expiresAt, delivered.expiresAt);
+});
+
+test("a refused resend does not replace a newer code", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-22T12:00:00Z") });
+  const { ctx, sent } = store();
+  await call(ctx, "sign-in/start", { input: { email: "pat@example.test" } });
+  const first = codeIn(sent[0]);
+  t.mock.timers.tick(31_000);
+  let decline = true;
+  let superseded = null;
+  let newest = null;
+  let thirdOk = false;
+  ctx.email = {
+    send: async message => {
+      if (decline) {
+        decline = false;
+        superseded = structuredClone(codeRow(ctx));
+        t.mock.timers.tick(31_000);
+        const third = await call(ctx, "sign-in/start", { input: { email: "pat@example.test" } });
+        thirdOk = third.ok === true;
+        newest = structuredClone(codeRow(ctx));
+        throw declined();
+      }
+      sent.push(message);
+    },
+  };
+  const resend = await call(ctx, "sign-in/start", { input: { email: "pat@example.test" } });
+  assert.equal(resend.error.code, "EMAIL_UNAVAILABLE");
+  assert.equal(thirdOk, true);
+  assert.equal(typeof superseded.codeId, "string");
+  assert.notEqual(newest.codeId, superseded.codeId, "the newer code is a different issuance");
+  assert.notEqual(newest.verifier, superseded.verifier);
+  assert.deepEqual(codeRow(ctx), newest, "the refused resend does not write over the newer code");
+  assert.equal(sent.length, 2);
+  const newestCode = codeIn(sent[1]);
+  assert.equal((await call(ctx, "sign-in/verify", { input: { email: "pat@example.test", code: first } })).error.code, "CODE_INVALID");
+  assert.equal((await call(ctx, "sign-in/verify", { input: { email: "pat@example.test", code: newestCode } })).ok, true);
+});
+
+test("a refused resend does not restore over a code that was already used", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-22T12:00:00Z") });
+  const { ctx, sent } = store();
+  await call(ctx, "sign-in/start", { input: { email: "pat@example.test" } });
+  const first = codeIn(sent[0]);
+  t.mock.timers.tick(31_000);
+  let session = "";
+  ctx.email = {
+    send: async message => {
+      const second = codeIn(message);
+      const verified = await call(ctx, "sign-in/verify", { input: { email: "pat@example.test", code: second } });
+      assert.equal(verified.ok, true);
+      session = verified.session;
+      throw declined();
+    },
+  };
+  const resend = await call(ctx, "sign-in/start", { input: { email: "pat@example.test" } });
+  assert.equal(resend.error.code, "EMAIL_UNAVAILABLE");
+  assert.equal(sent.length, 1, "the provider accepted no resend");
+  assert.equal(codeRow(ctx).used, true);
+  assert.notEqual(codeRow(ctx).verifier, sha256(`pat@example.test:${first}`));
+  assert.equal((await call(ctx, "sign-in/verify", { input: { email: "pat@example.test", code: first } })).error.code, "CODE_INVALID");
+  assert.equal((await call(ctx, "session", { headers: { [SESSION_HEADER]: session } })).ok, true);
+});
+
+test("a stored code from before this fix still signs in, and a refused resend puts that row back", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-22T12:00:00Z") });
+  const issuedAt = Math.floor(Date.now() / 1000) - 90;
+  const previous = {
+    emailKey: "pat@example.test",
+    verifier: sha256("pat@example.test:123456"),
+    tries: 2,
+    issuedAt,
+    expiresAt: issuedAt + 600,
+    used: false,
+  };
+  const signing = store();
+  await signing.ctx.storage.sign_in_codes.compareAndSet("pat@example.test", null, previous);
+  const verified = await call(signing.ctx, "sign-in/verify", { input: { email: "pat@example.test", code: "123456" } });
+  assert.equal(verified.ok, true);
+  const used = signing.ctx.storage.sign_in_codes.rows.get("pat@example.test").value;
+  assert.equal(used.tries, 3);
+  assert.equal(used.expiresAt, previous.expiresAt);
+  assert.equal(Object.hasOwn(used, "codeId"), false);
+
+  const resend = store();
+  await resend.ctx.storage.sign_in_codes.compareAndSet("pat@example.test", null, structuredClone(previous));
+  let pendingId = "";
+  let sawInvalid = false;
+  resend.ctx.email = {
+    send: async () => {
+      const pending = codeRow(resend.ctx);
+      pendingId = typeof pending.codeId === "string" ? pending.codeId : "";
+      const attempt = await call(resend.ctx, "sign-in/verify", { input: { email: "pat@example.test", code: "123456" } });
+      sawInvalid = attempt.error?.code === "CODE_INVALID";
+      throw declined();
+    },
+  };
+  assert.equal((await call(resend.ctx, "sign-in/start", { input: { email: "pat@example.test" } })).error.code, "EMAIL_UNAVAILABLE");
+  assert.notEqual(pendingId, "", "the replacement issuance has its own id");
+  assert.equal(sawInvalid, true, "the original code is refused while the replacement is pending");
+  assert.deepEqual(codeRow(resend.ctx), previous);
+  const again = await call(resend.ctx, "sign-in/verify", { input: { email: "pat@example.test", code: "123456" } });
+  assert.equal(again.ok, true);
+  assert.equal(codeRow(resend.ctx).tries, 3);
+  assert.equal(codeRow(resend.ctx).expiresAt, previous.expiresAt);
+});
+
+test("a try that lands while a refused resend is restoring still keeps the delivered code", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-22T12:00:00Z") });
+  const { ctx, sent } = store();
+  await call(ctx, "sign-in/start", { input: { email: "pat@example.test" } });
+  const delivered = structuredClone(codeRow(ctx));
+  const first = codeIn(sent[0]);
+  const wrong = first === "000000" ? "111111" : "000000";
+  t.mock.timers.tick(31_000);
+  const codes = ctx.storage.sign_in_codes;
+  const getVersioned = codes.getVersioned.bind(codes);
+  let armStaleRead = false;
+  let returnedStale = false;
+  codes.getVersioned = async id => {
+    const current = await getVersioned(id);
+    if (armStaleRead && current?.value.verifier !== delivered.verifier && current.value.used === false) {
+      armStaleRead = false;
+      returnedStale = true;
+      const stale = structuredClone(current);
+      const overlap = await call(ctx, "sign-in/verify", { input: { email: "pat@example.test", code: wrong } });
+      assert.equal(overlap.error.code, "CODE_INVALID");
+      return stale;
+    }
+    return current;
+  };
+  ctx.email = {
+    send: async () => {
+      const overlap = await call(ctx, "sign-in/verify", { input: { email: "pat@example.test", code: first } });
+      assert.equal(overlap.error.code, "CODE_INVALID");
+      armStaleRead = true;
+      throw declined();
+    },
+  };
+  const resend = await call(ctx, "sign-in/start", { input: { email: "pat@example.test" } });
+  assert.equal(resend.error.code, "EMAIL_UNAVAILABLE");
+  assert.equal(returnedStale, true, "the restore re-read a revision that a later try had already replaced");
+  assert.deepEqual(codeRow(ctx), delivered);
+  assert.equal((await call(ctx, "sign-in/verify", { input: { email: "pat@example.test", code: first } })).ok, true);
+});
+
+test("a timed-out resend keeps the replacement once a try has changed it", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-22T12:00:00Z") });
+  const { ctx, sent } = store();
+  await call(ctx, "sign-in/start", { input: { email: "pat@example.test" } });
+  const delivered = structuredClone(codeRow(ctx));
+  const first = codeIn(sent[0]);
+  t.mock.timers.tick(31_000);
+  ctx.email = {
+    send: async () => {
+      assert.equal((await call(ctx, "sign-in/verify", { input: { email: "pat@example.test", code: first } })).error.code, "CODE_INVALID");
+      throw timedOut();
+    },
+  };
+  assert.equal((await call(ctx, "sign-in/start", { input: { email: "pat@example.test" } })).error.code, "EMAIL_UNAVAILABLE");
+  assert.notEqual(codeRow(ctx).verifier, delivered.verifier);
+  assert.equal(codeRow(ctx).tries, 1);
+  assert.equal((await call(ctx, "sign-in/verify", { input: { email: "pat@example.test", code: first } })).error.code, "CODE_INVALID");
+});
+
+test("a timed-out resend still restores the delivered code when the row is untouched", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-22T12:00:00Z") });
+  const { ctx, sent } = store();
+  await call(ctx, "sign-in/start", { input: { email: "pat@example.test" } });
+  const delivered = structuredClone(codeRow(ctx));
+  const first = codeIn(sent[0]);
+  t.mock.timers.tick(31_000);
+  ctx.email = { send: async () => { throw timedOut(); } };
+  assert.equal((await call(ctx, "sign-in/start", { input: { email: "pat@example.test" } })).error.code, "EMAIL_UNAVAILABLE");
+  assert.deepEqual(codeRow(ctx), delivered);
+  assert.equal((await call(ctx, "sign-in/verify", { input: { email: "pat@example.test", code: first } })).ok, true);
+});
+
+test("a resend that reports the message was accepted is left in place when a try changed the row", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-22T12:00:00Z") });
+  const { ctx, sent } = store();
+  await call(ctx, "sign-in/start", { input: { email: "pat@example.test" } });
+  const delivered = structuredClone(codeRow(ctx));
+  const first = codeIn(sent[0]);
+  t.mock.timers.tick(31_000);
+  ctx.email = {
+    send: async () => {
+      assert.equal((await call(ctx, "sign-in/verify", { input: { email: "pat@example.test", code: first } })).error.code, "CODE_INVALID");
+      const error = new Error("the provider accepted the message and then stopped answering");
+      error.accepted = true;
+      throw error;
+    },
+  };
+  assert.equal((await call(ctx, "sign-in/start", { input: { email: "pat@example.test" } })).error.code, "EMAIL_UNAVAILABLE");
+  assert.notEqual(codeRow(ctx).verifier, delivered.verifier);
+  assert.equal(codeRow(ctx).tries, 1);
+  assert.equal((await call(ctx, "sign-in/verify", { input: { email: "pat@example.test", code: first } })).error.code, "CODE_INVALID");
+});
+
+test("a refused first code is cancelled even if a try changed its revision", async () => {
+  const { ctx, sent } = store();
+  ctx.email = {
+    send: async message => {
+      const code = codeIn(message);
+      const wrong = code === "000000" ? "111111" : "000000";
+      assert.equal((await call(ctx, "sign-in/verify", { input: { email: "pat@example.test", code: wrong } })).error.code, "CODE_INVALID");
+      throw declined();
+    },
+  };
+  assert.equal((await call(ctx, "sign-in/start", { input: { email: "pat@example.test" } })).error.code, "EMAIL_UNAVAILABLE");
+  assert.equal(codeRow(ctx).used, true);
+  assert.equal(codeRow(ctx).issuedAt, 0);
+  ctx.email = { send: async message => sent.push(message) };
+  assert.equal((await call(ctx, "sign-in/start", { input: { email: "pat@example.test" } })).ok, true);
 });

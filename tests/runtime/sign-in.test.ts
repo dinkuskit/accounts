@@ -126,3 +126,44 @@ test("the twice-daily clean-up deletes only expired codes and sessions", async (
   expect((await host.inspect.storage.list("sessions")).map(row => row.id)).toEqual([live.split(".")[0]]);
   expect(await session(live)).toMatchObject({ ok: true, email: "pat@example.test" });
 });
+
+test("a sign-in code stored before this version still signs the shopper in", async () => {
+  const issuedAt = nowSeconds() - 90;
+  const expiresAt = issuedAt + 600;
+  const verifier = await sha256Hex("pat@example.test:123456");
+  await host.fixtures.plugin.storage("sign_in_codes", "pat@example.test", {
+    emailKey: "pat@example.test", verifier, tries: 2, issuedAt, expiresAt, used: false,
+  });
+  refused(await call("sign-in/verify", { body: { email: "pat@example.test", code: "000000" } }), "CODE_INVALID");
+  expect(await host.inspect.storage.get("sign_in_codes", "pat@example.test")).toMatchObject({
+    tries: 3, used: false, expiresAt, verifier,
+  });
+  const verified = await call("sign-in/verify", { body: { email: "pat@example.test", code: "123456" } });
+  expect(verified).toMatchObject({ ok: true, email: "pat@example.test" });
+  const stored = await host.inspect.storage.get<Record<string, unknown>>("sign_in_codes", "pat@example.test");
+  expect(stored).toMatchObject({ tries: 4, used: true, expiresAt, verifier });
+  expect(stored).not.toHaveProperty("codeId");
+});
+
+test("a new code after the wait replaces the stored one", async () => {
+  const issuedAt = nowSeconds() - 31;
+  const expiresAt = issuedAt + 600;
+  await host.fixtures.plugin.storage("sign_in_codes", "pat@example.test", {
+    emailKey: "pat@example.test",
+    verifier: await sha256Hex("pat@example.test:123456"),
+    tries: 1,
+    issuedAt,
+    expiresAt,
+    used: false,
+  });
+  expect(await call("sign-in/start", { body: { email: "pat@example.test" } })).toMatchObject({ ok: true, email: "pat@example.test" });
+  const [message] = await host.inspect.email();
+  const code = /sign-in code: ([0-9]{6})$/.exec(String(message!.subject))![1]!;
+  const replaced = await host.inspect.storage.get<Record<string, unknown>>("sign_in_codes", "pat@example.test");
+  expect(replaced).toMatchObject({ used: false, tries: 0, verifier: await sha256Hex(`pat@example.test:${code}`) });
+  expect(Number(replaced?.expiresAt)).toBeGreaterThan(expiresAt);
+  expect(typeof replaced?.codeId).toBe("string");
+  if (code !== "123456") refused(await call("sign-in/verify", { body: { email: "pat@example.test", code: "123456" } }), "CODE_INVALID");
+  const verified = await call("sign-in/verify", { body: { email: "pat@example.test", code } });
+  expect(verified).toMatchObject({ ok: true, email: "pat@example.test" });
+});
