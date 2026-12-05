@@ -66,7 +66,8 @@ const plugin: SandboxedPlugin = {
     "sign-in/start": shopperRoute(["POST"], WRITE_HEADERS, "json", (store, host, route) => startSignIn(store, host, route.input)),
     "sign-in/verify": shopperRoute(["POST"], WRITE_HEADERS, "json", (store, host, route) => verifySignIn(store, host, route.input)),
     session: shopperRoute(["GET"], [SESSION_HEADER], "none", (store, host, route) => readSession(store, host, session(route))),
-    "sign-out": shopperRoute(["POST"], [...WRITE_HEADERS, SESSION_HEADER], "json", (store, host, route) => signOut(store, host, session(route))),
+    // Sign-out uses only headers. Text accepts both an empty POST and the legacy JSON placeholder.
+    "sign-out": shopperRoute(["POST"], [...WRITE_HEADERS, SESSION_HEADER], "text", (store, host, route) => signOut(store, host, session(route))),
     // The account page and the checkout page read the shopper here; the account form saves here.
     account: shopperRoute(["GET", "POST"], [...WRITE_HEADERS, SESSION_HEADER], "text", (store, host, route) =>
       route.request.method.toUpperCase() === "GET" ? readAccount(store, host, session(route)) : saveAccount(store, host, session(route), json(route.input))),
