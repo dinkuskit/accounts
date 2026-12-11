@@ -17,15 +17,26 @@ test("the admin route is private and for Editors and Administrators", async () =
   for (const refused of [route(30), route(null), route(50, "editor-panel")]) {
     const response = await admin(refused, {});
     assert.match(text(response), /Editors and Administrators/);
-    assert.doesNotMatch(text(response), /Shoppers can sign in/);
+    assert.doesNotMatch(text(response), /Set up shopper sign-in|Settings > Email/);
   }
 });
 
-test("the Shopper accounts page says what works today", async () => {
+test("Shopper accounts lists the prerequisites without claiming that sign-in is ready", async () => {
   for (const role of [40, 50]) {
     const response = await admin(route(role), {});
     assert.equal(validateBlockResponse(response).valid, true);
-    assert.match(text(response), /Shoppers can sign in with an emailed code/);
+    assert.match(text(response), /Set up shopper sign-in/);
+    assert.match(text(response), /Settings > Email/);
+    assert.match(text(response), /Installing Accounts does not add storefront pages/);
     assert.match(text(response), /one delivery address and phone number/);
+    assert.doesNotMatch(text(response), /Shoppers can sign in with an emailed code/);
   }
+});
+
+test("Editors are directed to an Administrator for Email settings", async () => {
+  const editor = await admin(route(40), {});
+  assert.match(text(editor), /Ask an Administrator to choose an email sender in Settings > Email/);
+  const administrator = await admin(route(50), {});
+  assert.match(text(administrator), /Choose an email sender in Settings > Email/);
+  assert.doesNotMatch(text(administrator), /Ask an Administrator/);
 });
