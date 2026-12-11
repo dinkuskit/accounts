@@ -41,8 +41,12 @@ test("a shopper signs in with the emailed code, is read back, and signs out", as
   // A used code cannot start a second session.
   refused(await call("sign-in/verify", { body: { email: "pat@example.test", code } }), "CODE_INVALID");
 
+  // The storefront server sends Origin and the session header, without a JSON body.
+  const headers = { [SESSION_HEADER]: token };
+  refused(await call("sign-out", { headers }), "ORIGIN_DENIED");
+  expect(await session(token)).toMatchObject({ ok: true, email: "Pat@Example.test" });
+  expect(await call("sign-out", { headers: { ...headers, origin: SITE } })).toEqual({ ok: true, signedOut: true });
   // Signed out is signed out, even after EmDash restarts.
-  expect(await call("sign-out", { headers: { ...SAME_ORIGIN, [SESSION_HEADER]: token }, body: {} })).toEqual({ ok: true, signedOut: true });
   await host.restart();
   refused(await session(token), "SESSION_DENIED");
   expect(await host.inspect.storage.list("sessions")).toEqual([]);
