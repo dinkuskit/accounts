@@ -4,7 +4,7 @@ Shopper accounts for [DinkusKit Commerce](https://github.com/dinkuskit/commerce)
 
 ## Status
 
-[Accounts 0.1.0](https://github.com/dinkuskit/accounts/releases/tag/v0.1.0) is published in the EmDash Registry as `dinkus-accounts`. That release was built against EmDash 1.5.0; `main` builds and tests against EmDash 1.6.0. Changes on `main` are not in the installed plugin until a new version is published.
+[Accounts 0.1.0](https://github.com/dinkuskit/accounts/releases/tag/v0.1.0) is published in the EmDash Registry as `dinkus-accounts`. That release was built against EmDash 1.5.0; `main` builds and tests against EmDash 1.7.1. Changes on `main` are not in the installed plugin until a new version is published.
 
 Installing Accounts adds **Shopper accounts** to the EmDash admin, but does not add storefront pages. A compatible storefront calls Accounts from its sign-in and account pages and uses it to fill in the saved address at checkout. If the starter's `/account` still opens `/track-order`, the starter is offering order lookup rather than shopper accounts; installing Accounts alone does not change that redirect.
 
