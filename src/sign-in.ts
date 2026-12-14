@@ -129,7 +129,10 @@ export const clock = (host: SignInHost) => host.now?.() ?? Math.floor(Date.now()
 export const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
 
 function email(input: unknown, keys: string) {
-  if (!isRecord(input) || sortedKeys(input) !== keys) refuse("INVALID_INPUT");
+  if (!isRecord(input)) refuse("INVALID_INPUT");
+  const actual = sortedKeys(input);
+  const expected = keys.split(",").sort();
+  if (actual.length !== expected.length || actual.some((key, index) => key !== expected[index])) refuse("INVALID_INPUT");
   const normalized = normalizeEmail(input.email);
   if (typeof normalized === "string") refuse(normalized);
   return normalized;
