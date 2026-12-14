@@ -21,8 +21,9 @@ export function normalizeAddress(value: unknown): DeliveryAddress | null {
   for (const field of ADDRESS_FIELDS) {
     const raw = value[field];
     if (raw === undefined && OPTIONAL_ADDRESS_FIELDS.has(field)) continue;
-    if (typeof raw !== "string" || CONTROL_CHARACTER.test(raw) || raw.length > ADDRESS_FIELD_MAX_LENGTH) refuse(raw === undefined ? "ADDRESS_REQUIRED" : "ADDRESS_INVALID");
+    if (typeof raw !== "string") refuse(raw === undefined ? "ADDRESS_REQUIRED" : "ADDRESS_INVALID");
     const text = raw.trim();
+    if (CONTROL_CHARACTER.test(text) || text.length > ADDRESS_FIELD_MAX_LENGTH) refuse("ADDRESS_INVALID");
     if (text) address[field] = text;
     else if (!OPTIONAL_ADDRESS_FIELDS.has(field)) refuse("ADDRESS_REQUIRED");
   }
@@ -34,8 +35,10 @@ export function normalizeAddress(value: unknown): DeliveryAddress | null {
 /** A phone number as Commerce checkout takes one: up to 64 characters; blank or null clears it. */
 export function normalizePhone(value: unknown): string | null {
   if (value === null) return null;
-  if (typeof value !== "string" || CONTROL_CHARACTER.test(value) || value.trim().length > PHONE_MAX_LENGTH) refuse("PHONE_INVALID");
-  return value.trim() || null;
+  if (typeof value !== "string") refuse("PHONE_INVALID");
+  const text = value.trim();
+  if (CONTROL_CHARACTER.test(text) || text.length > PHONE_MAX_LENGTH) refuse("PHONE_INVALID");
+  return text || null;
 }
 
 /**
