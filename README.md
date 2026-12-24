@@ -11,7 +11,7 @@ Installing Accounts adds **Shopper accounts** to the EmDash admin, but does not 
 What the plugin provides:
 - **Sign-in with an emailed code.** A shopper gives their email and gets a 6-digit code from the store's own email setup in EmDash. The code lasts 10 minutes and allows 5 tries; a new one can be asked for after 30 seconds. Only the browser that asked for a code can try it. A right code starts a session that lasts 30 days.
 - **Limits on codes sent.** At most 5 an hour and 20 a day to one email address, and 30 an hour and 100 a day for one client IP address (see [Limits](#limits)).
-- **Clean-up every 15 minutes.** Each run deletes up to 100 expired sessions, 10 expired codes and 100 expired limit counters, which keeps it within the 30 calls EmDash's sandbox allows; the next run takes the rest. An expired row is refused whether or not it has been deleted yet.
+- **Clean-up every 15 minutes.** Each run deletes up to 100 expired sessions, then shares a budget of 10 checked deletions across expired codes and expired limit counters (codes first, then counters with any remaining budget), which keeps it within the 30 calls EmDash's sandbox allows (at most 26 calls per run); the next run takes the rest. An expired row is refused whether or not it has been deleted yet.
 - **One delivery address and one phone number** per shopper, as Commerce saves today. The store's account page saves them and its checkout page fills them in. Billing is not saved; checkout keeps "same as delivery".
 - One admin page, **Shopper accounts**, that says what works today.
 - It asks for one capability, `email:send`, and no network host.
