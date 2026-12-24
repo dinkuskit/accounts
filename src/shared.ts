@@ -3,9 +3,9 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-/** The object's own keys, sorted and comma-joined, for exact-shape checks. */
-export function sortedKeys(value: object): string {
-  return Object.keys(value).sort().join();
+/** The object's own keys, sorted, for exact-shape checks. */
+export function sortedKeys(value: object): string[] {
+  return Object.keys(value).sort();
 }
 
 /** Compares two strings without stopping at the first difference. */
@@ -49,12 +49,33 @@ export function headerValue(headers: Headers | Record<string, string> | undefine
 }
 
 /**
+ * The network an IP address belongs to, for counting requests: the address itself for IPv4, its
+ * /64 for IPv6, where one connection usually has the whole /64. Undefined for anything else.
+ */
+export function clientNetwork(ip: unknown): string | undefined {
+  if (typeof ip !== "string") return undefined;
+  const address = ip.trim();
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(address)) return address;
+  let host: string;
+  try { host = new URL(`http://[${address}]`).hostname.slice(1, -1); } catch { return undefined; }
+  const [head = "", tail] = host.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups = [...left, ...Array<string>(8 - left.length - right.length).fill("0"), ...right];
+  // An IPv4 address written as IPv6 (::ffff:203.0.113.7) is that IPv4 address.
+  if (groups.slice(0, 6).join() === "0,0,0,0,0,ffff") {
+    return groups.slice(6).flatMap(group => [parseInt(group, 16) >> 8, parseInt(group, 16) & 255]).join(".");
+  }
+  return `${groups.slice(0, 4).join(":")}::/64`;
+}
+
+/**
  * The canonical http(s) origin of a URL, or null. Refuses credentials, other schemes, empty
  * hosts and unparseable text, as DinkusKit Commerce does.
  */
 export function canonicalOrigin(value: string | undefined): string | null {
   const trimmed = typeof value === "string" ? value.trim() : "";
-  if (!trimmed || trimmed.includes("@")) return null;
+  if (!trimmed) return null;
   let parsed: URL;
   try { parsed = new URL(trimmed); } catch { return null; }
   if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username || parsed.password) return null;
@@ -82,9 +103,9 @@ const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/u;
 /** An email address checked exactly as Commerce checkout checks one, or the reason it is refused. */
 export function normalizeEmail(value: unknown): { email: string; emailKey: string } | "EMAIL_REQUIRED" | "EMAIL_INVALID" {
   if (typeof value !== "string") return "EMAIL_REQUIRED";
-  if (CONTROL_CHARACTER.test(value)) return "EMAIL_INVALID";
   const email = value.trim();
   if (!email) return "EMAIL_REQUIRED";
+  if (CONTROL_CHARACTER.test(email)) return "EMAIL_INVALID";
   const at = email.lastIndexOf("@");
   if (email.length > 254 || !EMAIL_SYNTAX.test(email) || at <= 0 || at > 64) return "EMAIL_INVALID";
   return { email, emailKey: email.toLowerCase() };

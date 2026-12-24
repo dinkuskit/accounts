@@ -53,11 +53,16 @@ report before running project scripts.
 ## Bootstrap state
 
 Shoppers can sign in with an emailed code and keep one delivery address and
-one phone number (README.md lists the routes). The store pages that use them
-are not built yet, and nothing is published.
-Shopper accounts still live in DinkusKit Commerce until this plugin replaces
-them. There is no release workflow or changeset setup yet; each
-arrives in its own pull request.
+one phone number (README.md lists the routes, cookies and limits). The store
+template has no sign-in or account form that uses them yet; a storefront must
+keep the `sign-in/start` challenge in a cookie and send it to `sign-in/verify`.
+`.github/workflows/release.yml` publishes a version tag to the EmDash Registry
+and then to npm. There is no changeset setup: a release is its own pull request
+that moves the version in `package.json` and `package-lock.json`.
+
+EmDash's sandbox allows 30 storage, cron, email and other host calls per route
+or cron run. Count them before adding one; `tests/sign-in.test.mjs` holds the
+clean-up and `sign-in/start` to it.
 
 `.github/workflows/clawsweeper-dispatch.yml` sends non-draft pull requests to
 `main` for a ClawSweeper review, as in the other DinkusKit repositories. It

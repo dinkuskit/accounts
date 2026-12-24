@@ -19,7 +19,8 @@ plugins, with every store's data kept in the store's own database.
 - **The first version** has:
   - sign-in with a 6-digit code sent by email, like Shopify (the code lasts
     10 minutes and allows 5 tries; a shopper stays signed in for 30 days, as
-    in Commerce today);
+    in Commerce today). Only the browser that asked for a code can try it, and
+    the codes sent to one address or for one client are limited (README.md);
   - saved addresses;
   - the account page.
 - **Shoppers are not EmDash users.**
@@ -44,7 +45,7 @@ plugins, with every store's data kept in the store's own database.
 - **Timing:** ideally before Commerce's stable 0.9.0.
 - **The sign-in code is sent by the store's own email setup.** Accounts asks
   EmDash to send it (the "send email" install permission), and EmDash uses
-  whichever email provider the store chose, including EmDash 1.5's built-in
+  whichever email provider the store chose, including EmDash's built-in
   SMTP under Settings > Email. Accounts has no email service of its own
   (`accounts-sign-in-email-20261122`).
 - **One delivery address and one phone number.** As Commerce saves today and
