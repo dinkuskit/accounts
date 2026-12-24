@@ -3,9 +3,9 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-/** The object's own keys, sorted and comma-joined, for exact-shape checks. */
-export function sortedKeys(value: object): string {
-  return Object.keys(value).sort().join();
+/** The object's own keys, sorted, for exact-shape checks. */
+export function sortedKeys(value: object): string[] {
+  return Object.keys(value).sort();
 }
 
 /** Compares two strings without stopping at the first difference. */
@@ -75,7 +75,7 @@ export function clientNetwork(ip: unknown): string | undefined {
  */
 export function canonicalOrigin(value: string | undefined): string | null {
   const trimmed = typeof value === "string" ? value.trim() : "";
-  if (!trimmed || trimmed.includes("@")) return null;
+  if (!trimmed) return null;
   let parsed: URL;
   try { parsed = new URL(trimmed); } catch { return null; }
   if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username || parsed.password) return null;
@@ -103,9 +103,9 @@ const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/u;
 /** An email address checked exactly as Commerce checkout checks one, or the reason it is refused. */
 export function normalizeEmail(value: unknown): { email: string; emailKey: string } | "EMAIL_REQUIRED" | "EMAIL_INVALID" {
   if (typeof value !== "string") return "EMAIL_REQUIRED";
-  if (CONTROL_CHARACTER.test(value)) return "EMAIL_INVALID";
   const email = value.trim();
   if (!email) return "EMAIL_REQUIRED";
+  if (CONTROL_CHARACTER.test(email)) return "EMAIL_INVALID";
   const at = email.lastIndexOf("@");
   if (email.length > 254 || !EMAIL_SYNTAX.test(email) || at <= 0 || at > 64) return "EMAIL_INVALID";
   return { email, emailKey: email.toLowerCase() };

@@ -152,7 +152,13 @@ export const clock = (host: SignInHost) => host.now?.() ?? Math.floor(Date.now()
 export const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
 
 function email(input: unknown, ...shapes: string[]) {
-  if (!isRecord(input) || !shapes.includes(sortedKeys(input))) refuse("INVALID_INPUT");
+  if (!isRecord(input)) refuse("INVALID_INPUT");
+  const actual = sortedKeys(input);
+  const matches = shapes.some(shape => {
+    const expected = shape.split(",").sort();
+    return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
+  });
+  if (!matches) refuse("INVALID_INPUT");
   const normalized = normalizeEmail(input.email);
   if (typeof normalized === "string") refuse(normalized);
   return normalized;
