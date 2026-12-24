@@ -213,11 +213,11 @@ test("the clean-up drains 60 codes and 150 sessions, 10 codes and 100 sessions a
   await host.fixtures.plugin.storage("send_limits", "old", { sentAt: [past - 86400], expiresAt: past });
   const left = async () => [(await host.inspect.storage.list("sessions")).length, (await host.inspect.storage.list("sign_in_codes")).length, (await host.inspect.storage.list("send_limits")).length];
   const runs = [];
-  for (let run = 0; run < 6; run += 1) {
+  for (let run = 0; run < 7; run += 1) {
     await runCleanUp();
     runs.push(await left());
   }
-  expect(runs).toEqual([[50, 50, 0], [0, 40, 0], [0, 30, 0], [0, 20, 0], [0, 10, 0], [0, 0, 0]]);
+  expect(runs).toEqual([[50, 50, 1], [0, 40, 1], [0, 30, 1], [0, 20, 1], [0, 10, 1], [0, 0, 1], [0, 0, 0]]);
 });
 
 test("after an update, the first clean-up replaces the twice-a-day schedule", async () => {

@@ -338,11 +338,11 @@ test("clean-up stays within EmDash's 30 calls a run and drains 60 codes and 150 
     runs.push({ calls: counted.counter.calls, left: left() });
     if (runs.length === 1) assert.deepEqual(counted.counter.names.slice(0, 5), ["cron.list", "cron.schedule", "sessions.query", "sessions.deleteMany", "sign_in_codes.query"]);
     assert.ok(counted.counter.calls <= 30, `run ${runs.length} made ${counted.counter.calls} calls`);
-    assert.ok(runs.length <= 6, "60 codes take 6 runs");
+    assert.ok(runs.length <= 21, "60 codes and 150 limits take at most 21 runs at 10 checked deletes/run");
   }
   t.diagnostic(`calls and expired [sessions, codes, limits] left per run: ${JSON.stringify(runs)}`);
-  assert.deepEqual(runs[0], { calls: 27, left: [50, 50, 50] }, "the fullest run");
-  assert.equal(runs.length, 6);
+  assert.deepEqual(runs[0], { calls: 25, left: [50, 50, 150] }, "the fullest run");
+  assert.equal(runs.length, 21);
   assert.deepEqual(ctx.cron.scheduled, [["accounts-cleanup", "*/15 * * * *"]]);
 });
 
@@ -491,4 +491,34 @@ test("a code stored before challenges existed still signs in, with 5 counted tri
   resend.email = { send: async () => { throw declined(); } };
   assert.equal((await call(resend, "sign-in/start", { input: { email: "pat@example.test" } })).error.code, "EMAIL_UNAVAILABLE");
   assert.deepEqual(codeRow(resend), previous, "a refused resend puts that row back as it was");
+});
+
+test("clean-up never deletes a send-limit counter renewed after the query", async () => {
+  const { ctx } = store();
+  const limitId = "renewed-limit";
+  const now = Math.floor(Date.now() / 1000);
+  await ctx.storage.send_limits.compareAndSet(limitId, null, { sentAt: [now - 90_000], expiresAt: now - 10 });
+  const limits = ctx.storage.send_limits;
+  const query = limits.query.bind(limits);
+  limits.query = async options => {
+    const page = await query(options);
+    limits.query = query;
+    const old = await limits.getVersioned(limitId);
+    await limits.compareAndSet(limitId, old.revision, { sentAt: [now], expiresAt: now + 86_400 });
+    return page;
+  };
+  await cleanUp(ctx, now);
+  const kept = await limits.get(limitId);
+  assert.deepEqual(kept?.sentAt, [now]);
+});
+
+test("concurrent sign-in/start refunds client quota when losing the code CAS", async () => {
+  const { ctx, sent } = store();
+  const [a, b] = await Promise.all([
+    call(ctx, "sign-in/start", { input: { email: "pat@example.test" }, ip: "203.0.113.10" }),
+    call(ctx, "sign-in/start", { input: { email: "pat@example.test" }, ip: "203.0.113.10" }),
+  ]);
+  assert.equal([a, b].filter(r => r.ok).length, 1);
+  assert.equal(sent.length, 1);
+  assert.equal(limitRow(ctx, "client:203.0.113.10").sentAt.length, 1, "only the winning request stays counted against the client");
 });

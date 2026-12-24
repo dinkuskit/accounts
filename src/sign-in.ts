@@ -222,10 +222,20 @@ export function startSignIn(store: SignInStore, host: SignInHost, input: unknown
     // A request refused for a limit counts against neither, so a client over its own limit never uses up the address's.
     const addressId = await sha256Hex(`address:${emailKey}`);
     if (atLimit((await store.limits.get(addressId))?.sentAt ?? [], ADDRESS_LIMIT, now)) refuse("RATE_LIMITED", LIMIT_REACHED);
-    if (host.client) await countSend(store.limits, await sha256Hex(`client:${host.client}`), CLIENT_LIMIT, now);
-    await countSend(store.limits, addressId, ADDRESS_LIMIT, now);
+    const clientId = host.client ? await sha256Hex(`client:${host.client}`) : null;
+    if (clientId) await countSend(store.limits, clientId, CLIENT_LIMIT, now);
+    try {
+      await countSend(store.limits, addressId, ADDRESS_LIMIT, now);
+    } catch (error) {
+      if (clientId) await uncountSend(store.limits, clientId, now).catch(() => {});
+      throw error;
+    }
     const code = (host.newCode ?? randomSixDigitCode)();
-    if (!/^[0-9]{6}$/.test(code)) refuse("UNAVAILABLE");
+    if (!/^[0-9]{6}$/.test(code)) {
+      await uncountSend(store.limits, addressId, now).catch(() => {});
+      if (clientId) await uncountSend(store.limits, clientId, now).catch(() => {});
+      refuse("UNAVAILABLE");
+    }
     const challenge = randomSecret();
     const record: SignInCodeRecord = {
       emailKey, verifier: await sha256Hex(`${emailKey}:${code}`), challengeVerifier: await challengeHash(emailKey, challenge),
@@ -234,6 +244,7 @@ export function startSignIn(store: SignInStore, host: SignInHost, input: unknown
     const written = await store.codes.compareAndSet(emailKey, existing?.revision ?? null, record);
     if (!written.applied) {
       await uncountSend(store.limits, addressId, now).catch(() => {});
+      if (clientId) await uncountSend(store.limits, clientId, now).catch(() => {});
       refuse("CONTENTION");
     }
     try {

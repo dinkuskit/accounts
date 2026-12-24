@@ -5,11 +5,12 @@ export const CLEANUP_TASK = "accounts-cleanup";
 export const CLEANUP_SCHEDULE = "*/15 * * * *";
 /**
  * EmDash's sandbox allows 30 calls per run and every storage or cron call is one. A full run makes
- * 27: 2 to keep the schedule, 2 for sessions, 1 + 2 per code, and 2 for send limits. The next run
- * takes the rest.
+ * at most 26: 2 to keep the schedule, 2 for sessions, 1 query each for codes and send limits, and
+ * up to 10 revision-checked deletes (getVersioned + compareAndDelete) shared across codes first,
+ * then send limits. The next run takes the rest.
  */
 const ROWS_PER_RUN = 100;
-const CODES_PER_RUN = 10;
+const CHECKED_DELETES_PER_RUN = 10;
 
 /** Registers the cleanup; scheduling the same task again only keeps it. */
 export async function scheduleCleanup(ctx: PluginContext): Promise<void> {
@@ -33,23 +34,29 @@ export async function keepCleanupSchedule(ctx: PluginContext): Promise<void> {
 export async function cleanUpExpired(ctx: PluginContext, now = Math.floor(Date.now() / 1000)): Promise<number> {
   const expired = { where: { expiresAt: { lte: now } } };
   const collection = (name: string) => ctx.storage[name] as StorageCollection<{ expiresAt: number }>;
-  const deleteAll = async (name: string) => {
-    const { items } = await collection(name).query({ ...expired, limit: ROWS_PER_RUN });
-    return items.length ? collection(name).deleteMany(items.map(({ id }) => id)) : 0;
+  const deleteChecked = async (name: string, budget: number) => {
+    if (budget <= 0) return { removed: 0, checked: 0 };
+    const table = collection(name);
+    let removed = 0;
+    let checked = 0;
+    for (const { id } of (await table.query({ ...expired, limit: budget })).items) {
+      // Mutable rows (codes and send-limit counters) may be renewed between query and delete.
+      // Delete only the revision read here, and only while it is still expired.
+      checked += 1;
+      const current = await table.getVersioned(id);
+      if (!current || !(current.value.expiresAt <= now)) continue;
+      if ((await table.compareAndDelete(id, current.revision)).applied) removed += 1;
+    }
+    return { removed, checked };
   };
 
   // A session is never extended, so one that has expired can go without a second look.
-  let deleted = await deleteAll(SESSIONS);
+  const sessions = collection(SESSIONS);
+  const { items: expiredSessions } = await sessions.query({ ...expired, limit: ROWS_PER_RUN });
+  let deleted = expiredSessions.length ? await sessions.deleteMany(expiredSessions.map(({ id }) => id)) : 0;
 
-  const codes = collection(SIGN_IN_CODES);
-  for (const { id } of (await codes.query({ ...expired, limit: CODES_PER_RUN })).items) {
-    // sign-in/start may have put a fresh code under the same key since the query. Delete only
-    // the revision read here, and only while it is still expired, so a new code is never lost.
-    const current = await codes.getVersioned(id);
-    if (!current || !(current.value.expiresAt <= now)) continue;
-    if ((await codes.compareAndDelete(id, current.revision)).applied) deleted += 1;
-  }
-
-  // An expired row has no send left in its rolling day. One counted since the query is forgotten at worst.
-  return deleted + await deleteAll(SEND_LIMITS);
+  const codes = await deleteChecked(SIGN_IN_CODES, CHECKED_DELETES_PER_RUN);
+  deleted += codes.removed;
+  const limits = await deleteChecked(SEND_LIMITS, CHECKED_DELETES_PER_RUN - codes.checked);
+  return deleted + limits.removed;
 }
