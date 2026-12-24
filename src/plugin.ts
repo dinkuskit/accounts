@@ -1,21 +1,23 @@
 import { pluginRoute, type PluginContext, type SandboxedPlugin, type SandboxedRouteContext } from "emdash/plugin";
 import { readAccount, saveAccount } from "./account.js";
 import { accountsAdmin } from "./admin.js";
-import { cleanUpExpired, CLEANUP_TASK, scheduleCleanup } from "./cleanup.js";
-import { canonicalOrigin, headerValue, isSameOriginWrite } from "./shared.js";
+import { cleanUpExpired, CLEANUP_TASK, keepCleanupSchedule, scheduleCleanup } from "./cleanup.js";
+import { canonicalOrigin, clientNetwork, headerValue, isRecord, isSameOriginWrite } from "./shared.js";
 import {
-  readSession, refusal, SESSION_HEADER, SESSIONS, SHOPPERS, SIGN_IN_CODES, signOut, startSignIn, verifySignIn,
+  readSession, refusal, SEND_LIMITS, SESSION_HEADER, SESSIONS, SHOPPERS, SIGN_IN_CODES, signOut, startSignIn, verifySignIn,
   type SignInHost, type SignInStore,
 } from "./sign-in.js";
 
 type Route = Omit<SandboxedRouteContext, "input"> & { input: unknown };
 
-function bind(ctx: PluginContext): { store: SignInStore; host: SignInHost } | undefined {
+function bind(ctx: PluginContext, route: Route): { store: SignInStore; host: SignInHost } | undefined {
   const site = canonicalOrigin(ctx.site?.url);
-  const store = { shoppers: ctx.storage[SHOPPERS], codes: ctx.storage[SIGN_IN_CODES], sessions: ctx.storage[SESSIONS] } as SignInStore;
-  if (!site || !store.shoppers || !store.codes || !store.sessions) return undefined;
+  const store = { shoppers: ctx.storage[SHOPPERS], codes: ctx.storage[SIGN_IN_CODES], sessions: ctx.storage[SESSIONS], limits: ctx.storage[SEND_LIMITS] } as SignInStore;
+  if (!site || !store.shoppers || !store.codes || !store.sessions || !store.limits) return undefined;
   const storeName = typeof ctx.site.name === "string" && ctx.site.name.trim() ? ctx.site.name.trim() : "Store";
-  return { store, host: { site, storeName, send: ctx.email ? message => ctx.email!.send(message) : undefined } };
+  // Only the address EmDash resolved is used; a header the caller chose could name anyone's.
+  const client = isRecord(route.requestMeta) ? clientNetwork(route.requestMeta.ip) : undefined;
+  return { store, host: { site, storeName, client, send: ctx.email ? message => ctx.email!.send(message) : undefined } };
 }
 
 /**
@@ -30,7 +32,7 @@ function shopperRoute(methods: ("GET" | "POST")[], headers: string[], body: "jso
     cacheControl: "no-store",
     request: { body, headers },
     handler: async (route: Route, ctx: PluginContext) => {
-      const bound = bind(ctx);
+      const bound = bind(ctx, route);
       if (!bound) return refusal("UNAVAILABLE");
       const write = route.request.method.toUpperCase() !== "GET";
       const allowed = write ? isSameOriginWrite(route.request, bound.host.site) : canonicalOrigin(route.request.url) === bound.host.site;
@@ -57,7 +59,9 @@ const plugin: SandboxedPlugin = {
     "plugin:install": async (_event, ctx) => scheduleCleanup(ctx),
     "plugin:activate": async (_event, ctx) => scheduleCleanup(ctx),
     cron: async (event, ctx) => {
-      if (event.name === CLEANUP_TASK) await cleanUpExpired(ctx);
+      if (event.name !== CLEANUP_TASK) return;
+      await keepCleanupSchedule(ctx);
+      await cleanUpExpired(ctx);
     },
   },
   routes: {

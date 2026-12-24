@@ -49,6 +49,27 @@ export function headerValue(headers: Headers | Record<string, string> | undefine
 }
 
 /**
+ * The network an IP address belongs to, for counting requests: the address itself for IPv4, its
+ * /64 for IPv6, where one connection usually has the whole /64. Undefined for anything else.
+ */
+export function clientNetwork(ip: unknown): string | undefined {
+  if (typeof ip !== "string") return undefined;
+  const address = ip.trim();
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(address)) return address;
+  let host: string;
+  try { host = new URL(`http://[${address}]`).hostname.slice(1, -1); } catch { return undefined; }
+  const [head = "", tail] = host.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups = [...left, ...Array<string>(8 - left.length - right.length).fill("0"), ...right];
+  // An IPv4 address written as IPv6 (::ffff:203.0.113.7) is that IPv4 address.
+  if (groups.slice(0, 6).join() === "0,0,0,0,0,ffff") {
+    return groups.slice(6).flatMap(group => [parseInt(group, 16) >> 8, parseInt(group, 16) & 255]).join(".");
+  }
+  return `${groups.slice(0, 4).join(":")}::/64`;
+}
+
+/**
  * The canonical http(s) origin of a URL, or null. Refuses credentials, other schemes, empty
  * hosts and unparseable text, as DinkusKit Commerce does.
  */

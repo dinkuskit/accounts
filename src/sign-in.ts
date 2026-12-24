@@ -7,12 +7,22 @@ export const CODE_TRIES = 5;
 export const CODE_COOLDOWN_SECONDS = 30;
 export const SESSION_LIFETIME_SECONDS = 30 * 86400;
 
+const HOUR_SECONDS = 3600;
+const DAY_SECONDS = 86400;
+/** Codes sent in any rolling hour and any rolling day. */
+interface SendLimit { hour: number; day: number }
+/** Per email address. */
+export const ADDRESS_LIMIT: SendLimit = { hour: 5, day: 20 };
+/** Per client network; higher, because one office or phone carrier can put many shoppers behind one IP address. */
+export const CLIENT_LIMIT: SendLimit = { hour: 30, day: 100 };
+
 /** The store's server pages pass the shopper's session token in this header, read from their cookie. */
 export const SESSION_HEADER = "x-dinkus-accounts-session";
 
 export const SHOPPERS = "shoppers";
 export const SIGN_IN_CODES = "sign_in_codes";
 export const SESSIONS = "sessions";
+export const SEND_LIMITS = "send_limits";
 
 /** A delivery address in DinkusKit Commerce checkout's shape, so checkout can take it as it is. */
 export interface DeliveryAddress {
@@ -45,10 +55,17 @@ export interface SignInCodeRecord {
   expiresAt: number;
   used: boolean;
   /**
-   * Identifies this issuance. Absent on rows stored before the field existed;
-   * those rows still sign in, and a refused resend writes the previous row back as it was.
+   * SHA-256 of "emailKey:challenge"; the challenge is only in the cookie of the browser that asked
+   * for the code. Absent on rows stored before the field existed; those still sign in without one.
    */
-  codeId?: string;
+  challengeVerifier?: string;
+}
+
+/** The codes one address or one client network was sent in the last day. The row's ID is a hash of which one. */
+export interface SendLimitRecord {
+  sentAt: number[];
+  /** When the newest send leaves the rolling day; clean-up deletes the row after it. */
+  expiresAt: number;
 }
 
 export interface SessionRecord {
@@ -68,12 +85,15 @@ export interface SignInStore {
   shoppers: Collection<ShopperRecord>;
   codes: Collection<SignInCodeRecord>;
   sessions: Collection<SessionRecord>;
+  limits: Collection<SendLimitRecord>;
 }
 
 export interface SignInHost {
   /** The store's own origin, from EmDash's site settings. */
   site: string;
   storeName: string;
+  /** The shopper's network from the IP address EmDash resolved; undefined when it resolved none. */
+  client?: string;
   send?: (message: { to: string; subject: string; text: string }) => Promise<void>;
   /** Test seams. */
   now?: () => number;
@@ -107,39 +127,36 @@ export const SIGN_IN_ERRORS: Record<SignInErrorCode, string> = {
   STALE_FORM: "This page is out of date because you signed in or out in another tab. Reload it and try again.",
 };
 
+/** RATE_LIMITED's message once an hourly or daily limit is reached, when waiting 30 seconds would not help. */
+const LIMIT_REACHED = "Too many sign-in codes have been asked for. Please try again later.";
+
 export type Refusal = { ok: false; error: { code: SignInErrorCode; message: string } };
-export const refusal = (code: SignInErrorCode): Refusal => ({ ok: false, error: { code, message: SIGN_IN_ERRORS[code] } });
+export const refusal = (code: SignInErrorCode, message = SIGN_IN_ERRORS[code]): Refusal => ({ ok: false, error: { code, message } });
 
 class Refused extends Error {
-  constructor(readonly code: SignInErrorCode) { super(code); }
+  constructor(readonly code: SignInErrorCode, readonly shopperMessage?: string) { super(code); }
 }
-export function refuse(code: SignInErrorCode): never {
-  throw new Refused(code);
+export function refuse(code: SignInErrorCode, message?: string): never {
+  throw new Refused(code, message);
 }
 /** Runs the work and turns a refusal, or any surprise, into { ok: false, error }. */
 export async function answer<T>(work: () => Promise<T>): Promise<T | Refusal> {
   try {
     return await work();
   } catch (error) {
-    return refusal(error instanceof Refused ? error.code : "UNAVAILABLE");
+    return error instanceof Refused ? refusal(error.code, error.shopperMessage) : refusal("UNAVAILABLE");
   }
 }
 
 export const clock = (host: SignInHost) => host.now?.() ?? Math.floor(Date.now() / 1000);
 export const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
 
-function email(input: unknown, keys: string) {
-  if (!isRecord(input) || sortedKeys(input) !== keys) refuse("INVALID_INPUT");
+function email(input: unknown, ...shapes: string[]) {
+  if (!isRecord(input) || !shapes.includes(sortedKeys(input))) refuse("INVALID_INPUT");
   const normalized = normalizeEmail(input.email);
   if (typeof normalized === "string") refuse(normalized);
   return normalized;
 }
-
-/**
- * A wrong code rewrites the row once per try. A refused send re-reads past those revisions,
- * then stops rather than write over whatever the row has become.
- */
-const RESTORE_ATTEMPTS = CODE_TRIES + 3;
 
 /**
  * True when the sender may already have accepted the message. A timeout or abort is that case:
@@ -153,51 +170,41 @@ function deliveryMayHaveBeenAccepted(error: unknown): boolean {
   return /timed out|timeout/i.test(error.message);
 }
 
-/** The stored row is still the unused issuance `replacement` wrote, even if a wrong try counted. */
-function sameUnusedReplacement(current: SignInCodeRecord, replacement: SignInCodeRecord): boolean {
-  return current.used === false
-    && current.emailKey === replacement.emailKey
-    && current.codeId === replacement.codeId
-    && current.verifier === replacement.verifier
-    && current.issuedAt === replacement.issuedAt
-    && current.expiresAt === replacement.expiresAt
-    && Number.isSafeInteger(current.tries)
-    && current.tries >= replacement.tries;
+const challengeHash = (emailKey: string, challenge: string) => sha256Hex(`${emailKey}:${challenge}`);
+
+const sentSince = (sentAt: number[], start: number) => sentAt.filter(at => at > start);
+const atLimit = (sentAt: number[], limit: SendLimit, now: number) =>
+  sentSince(sentAt, now - HOUR_SECONDS).length >= limit.hour || sentSince(sentAt, now - DAY_SECONDS).length >= limit.day;
+
+/** Shoppers behind one IP address can ask at the same moment, so a lost write is read again this many times. */
+const LIMIT_ATTEMPTS = 3;
+
+/** Counts one code against a limit before it is sent, or refuses when the limit is reached. */
+async function countSend(limits: Collection<SendLimitRecord>, id: string, limit: SendLimit, now: number): Promise<void> {
+  for (let attempt = 0; attempt < LIMIT_ATTEMPTS; attempt += 1) {
+    const row = await limits.getVersioned(id);
+    const sentAt = sentSince(row?.value.sentAt ?? [], now - DAY_SECONDS);
+    if (atLimit(sentAt, limit, now)) refuse("RATE_LIMITED", LIMIT_REACHED);
+    const next = { sentAt: [...sentAt, now], expiresAt: now + DAY_SECONDS };
+    if ((await limits.compareAndSet(id, row?.revision ?? null, next)).applied) return;
+  }
+  refuse("CONTENTION");
 }
 
-/**
- * Puts the previous code back when this send was refused before acceptance.
- * A send that timed out, or that reports the message was accepted, still restores only
- * when the row is the revision just written. A later resend or a used code is left alone.
- */
-async function undoUndeliveredCode(
-  codes: Collection<SignInCodeRecord>,
-  emailKey: string,
-  writtenRevision: string,
-  replacement: SignInCodeRecord,
-  previous: SignInCodeRecord | undefined,
-  ambiguous: boolean,
-): Promise<void> {
-  const restored: SignInCodeRecord = previous ?? { ...replacement, issuedAt: 0, expiresAt: 0, used: true };
-  if (ambiguous) {
-    await codes.compareAndSet(emailKey, writtenRevision, restored);
-    return;
-  }
-  let expected: string | null = writtenRevision;
-  for (let attempt = 0; attempt < RESTORE_ATTEMPTS; attempt += 1) {
-    if (expected === null) {
-      const current = await codes.getVersioned(emailKey);
-      if (!current || !sameUnusedReplacement(current.value, replacement)) return;
-      expected = current.revision;
-    }
-    if ((await codes.compareAndSet(emailKey, expected, restored)).applied) return;
-    expected = null;
+/** Takes back one counted code that was never sent. */
+async function uncountSend(limits: Collection<SendLimitRecord>, id: string, sent: number): Promise<void> {
+  for (let attempt = 0; attempt < LIMIT_ATTEMPTS; attempt += 1) {
+    const row = await limits.getVersioned(id);
+    const index = row?.value.sentAt.indexOf(sent) ?? -1;
+    if (!row || index < 0) return;
+    if ((await limits.compareAndSet(id, row.revision, { ...row.value, sentAt: row.value.sentAt.filter((_, at) => at !== index) })).applied) return;
   }
 }
 
 /**
  * Emails a 6-digit code. It answers the same whether or not the address has signed in before,
- * so the form never tells a stranger who shops here.
+ * so the form never tells a stranger who shops here. The challenge it returns goes into the
+ * shopper's cookie: only the browser that asked for a code can try it.
  */
 export function startSignIn(store: SignInStore, host: SignInHost, input: unknown) {
   return answer(async () => {
@@ -206,15 +213,23 @@ export function startSignIn(store: SignInStore, host: SignInHost, input: unknown
     const now = clock(host);
     const existing = await store.codes.getVersioned(emailKey);
     if (existing && now - existing.value.issuedAt < CODE_COOLDOWN_SECONDS) refuse("RATE_LIMITED");
+    // A request refused for a limit counts against neither, so a client over its own limit never uses up the address's.
+    const addressId = await sha256Hex(`address:${emailKey}`);
+    if (atLimit((await store.limits.get(addressId))?.sentAt ?? [], ADDRESS_LIMIT, now)) refuse("RATE_LIMITED", LIMIT_REACHED);
+    if (host.client) await countSend(store.limits, await sha256Hex(`client:${host.client}`), CLIENT_LIMIT, now);
+    await countSend(store.limits, addressId, ADDRESS_LIMIT, now);
     const code = (host.newCode ?? randomSixDigitCode)();
     if (!/^[0-9]{6}$/.test(code)) refuse("UNAVAILABLE");
-    const codeId = crypto.randomUUID();
-    if (!codeId.trim()) refuse("UNAVAILABLE");
+    const challenge = randomSecret();
     const record: SignInCodeRecord = {
-      emailKey, codeId, verifier: await sha256Hex(`${emailKey}:${code}`), tries: 0, issuedAt: now, expiresAt: now + CODE_LIFETIME_SECONDS, used: false,
+      emailKey, verifier: await sha256Hex(`${emailKey}:${code}`), challengeVerifier: await challengeHash(emailKey, challenge),
+      tries: 0, issuedAt: now, expiresAt: now + CODE_LIFETIME_SECONDS, used: false,
     };
     const written = await store.codes.compareAndSet(emailKey, existing?.revision ?? null, record);
-    if (!written.applied) refuse("CONTENTION");
+    if (!written.applied) {
+      await uncountSend(store.limits, addressId, now).catch(() => {});
+      refuse("CONTENTION");
+    }
     try {
       await host.send({
         to: address,
@@ -222,33 +237,46 @@ export function startSignIn(store: SignInStore, host: SignInHost, input: unknown
         text: `Your ${host.storeName} sign-in code is ${code}. It expires in 10 minutes. If you did not ask for it, you can ignore this email.`,
       });
     } catch (error) {
-      // A code that was never delivered must not hold the 30-second wait or replace one that was.
-      await undoUndeliveredCode(
-        store.codes, emailKey, written.revision, record, existing?.value, deliveryMayHaveBeenAccepted(error),
-      ).catch(() => {});
+      // A code that was never delivered must not hold the 30-second wait or replace one that was. No one
+      // has this code's challenge yet, so only a newer request can have changed the row; that one is kept.
+      const restored = existing?.value ?? { ...record, issuedAt: 0, expiresAt: 0, used: true };
+      await store.codes.compareAndSet(emailKey, written.revision, restored).catch(() => {});
+      // Nor does it count against the address. It stays counted against the client, who could otherwise
+      // keep the store's email sender busy with addresses it refuses.
+      if (!deliveryMayHaveBeenAccepted(error)) await uncountSend(store.limits, addressId, now).catch(() => {});
       refuse("EMAIL_UNAVAILABLE");
     }
-    return { ok: true as const, email: address, expiresAt: iso(record.expiresAt) };
+    return { ok: true as const, email: address, challenge, expiresAt: iso(record.expiresAt) };
   });
 }
 
-/** Checks the code and starts a 30-day session. The session token goes into the shopper's cookie. */
+/**
+ * Checks the code and starts a 30-day session. The session token goes into the shopper's cookie.
+ * Without the challenge from the request that sent the code, every answer is CODE_INVALID and no
+ * try is counted: a stranger can neither use up a shopper's tries nor tell from the answer whether
+ * the address has a code.
+ */
 export function verifySignIn(store: SignInStore, host: SignInHost, input: unknown) {
   return answer(async () => {
-    const { email: address, emailKey } = email(input, "code,email");
-    const code = (input as { code: unknown }).code;
+    const { email: address, emailKey } = email(input, "code,email", "challenge,code,email");
+    const { code, challenge } = input as { code: unknown; challenge?: unknown };
     if (typeof code !== "string" || !/^[0-9]{6}$/.test(code.trim())) refuse("CODE_INVALID");
     const now = clock(host);
+    const presented = await challengeHash(emailKey, typeof challenge === "string" ? challenge : "");
     const stored = await store.codes.getVersioned(emailKey);
     if (!stored || stored.value.used) refuse("CODE_INVALID");
-    if (stored.value.tries >= CODE_TRIES) refuse("CODE_EXHAUSTED");
-    const challenge = stored.value;
-    if (now >= challenge.expiresAt) refuse("CODE_EXPIRED");
-    const matches = timingSafeEqual(challenge.verifier, await sha256Hex(`${emailKey}:${code.trim()}`));
+    const issued = stored.value;
+    // A code sent before challenges existed has none to match. It still works, and its tries still
+    // count, but it never says why it was refused.
+    const challenged = issued.challengeVerifier !== undefined && timingSafeEqual(issued.challengeVerifier, presented);
+    if (!challenged && issued.challengeVerifier !== undefined) refuse("CODE_INVALID");
+    if (issued.tries >= CODE_TRIES) refuse(challenged ? "CODE_EXHAUSTED" : "CODE_INVALID");
+    if (now >= issued.expiresAt) refuse(challenged ? "CODE_EXPIRED" : "CODE_INVALID");
+    const matches = timingSafeEqual(issued.verifier, await sha256Hex(`${emailKey}:${code.trim()}`));
     // Every try counts, right or wrong, and a right one uses the code up.
-    const counted = await store.codes.compareAndSet(emailKey, stored.revision, { ...challenge, tries: challenge.tries + 1, used: matches });
-    if (!counted.applied) refuse("CONTENTION");
-    if (!matches) refuse(challenge.tries + 1 >= CODE_TRIES ? "CODE_EXHAUSTED" : "CODE_INVALID");
+    const counted = await store.codes.compareAndSet(emailKey, stored.revision, { ...issued, tries: issued.tries + 1, used: matches });
+    if (!counted.applied) refuse(challenged || matches ? "CONTENTION" : "CODE_INVALID");
+    if (!matches) refuse(challenged && issued.tries + 1 >= CODE_TRIES ? "CODE_EXHAUSTED" : "CODE_INVALID");
 
     const shopper = await store.shoppers.getVersioned(emailKey);
     if (!shopper) {

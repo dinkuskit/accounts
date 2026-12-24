@@ -6,7 +6,7 @@ export const SITE = "https://shop.example.test";
 export const SESSION_HEADER = "x-dinkus-accounts-session";
 export const SAME_ORIGIN = { origin: SITE, "sec-fetch-site": "same-origin" };
 
-export type Answer = { ok: boolean; email?: string; session?: string; expiresAt?: string; error?: { code: string; message: string }; [key: string]: unknown };
+export type Answer = { ok: boolean; email?: string; session?: string; challenge?: string; expiresAt?: string; error?: { code: string; message: string }; [key: string]: unknown };
 
 export let host: PluginRuntimeTestHost;
 beforeEach(async () => {
@@ -41,14 +41,19 @@ export async function sha256Hex(text: string): Promise<string> {
 }
 export const nowSeconds = () => Math.floor(Date.now() / 1000);
 
-export async function signIn(email: string): Promise<string> {
+/** Asks for a code as the storefront does, and reads it from the email. */
+export async function start(email: string): Promise<{ code: string; challenge: string }> {
   const before = (await host.inspect.email()).length;
-  expect(await call("sign-in/start", { body: { email } })).toMatchObject({ ok: true, email });
+  const started = await call("sign-in/start", { body: { email } });
+  expect(started).toMatchObject({ ok: true, email, challenge: expect.stringMatching(/^[0-9a-f]{64}$/) });
   const sent = (await host.inspect.email()).slice(before);
   expect(sent).toHaveLength(1);
   const code = /sign-in code: ([0-9]{6})$/.exec(String(sent[0]!.subject))?.[1];
   expect(code).toMatch(/^[0-9]{6}$/);
-  const verified = await call("sign-in/verify", { body: { email, code } });
+  return { code: code!, challenge: started.challenge! };
+}
+export async function signIn(email: string): Promise<string> {
+  const verified = await call("sign-in/verify", { body: { email, ...(await start(email)) } });
   expect(verified).toMatchObject({ ok: true });
   return verified.session!;
 }

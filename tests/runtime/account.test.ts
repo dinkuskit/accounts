@@ -1,4 +1,4 @@
-/** Runtime proof of the saved address and phone, through EmDash 1.5's production sandbox runner. */
+/** Runtime proof of the saved address and phone, through EmDash's production sandbox runner. */
 import { expect, test } from "vitest";
 import { call, host, nowSeconds, refused, SAME_ORIGIN, SESSION_HEADER, sha256Hex, signIn, SITE } from "./support.js";
 

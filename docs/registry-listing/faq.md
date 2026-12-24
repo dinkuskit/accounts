@@ -1,6 +1,10 @@
 **Do shoppers need a password?**
 
-No. They enter their email and type the 6-digit code it receives. A new code can be asked for after 30 seconds.
+No. They enter their email and type the 6-digit code it receives. A new code can be asked for after 30 seconds, up to 5 an hour and 20 a day.
+
+**Can a shopper type the code on another device?**
+
+No. The code works only in the browser that asked for it, so a code someone else sees is no use to them.
 
 **Do shoppers have to sign in to buy?**
 

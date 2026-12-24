@@ -21,4 +21,6 @@ A real publish through the same pinned action: [Ship v0.4.0-beta.3](https://gith
 - A first release, and any release that asks for new access, waits for the owner's approval at releases.emdashcms.com. The first release also connects this repository to the publisher.
 - After publishing, `.github/scripts/verify-registry-release.mjs` passes only when the publisher's record carries exactly the bundle bytes prepared in the run.
 
-Not proven here, and why: this repository's own publish. It happens when the owner creates the `v0.1.0` tag on `main` and approves it.
+Not proven here: this repository's own publishes. Each happens when the owner creates a version tag on `main`; the [release workflow's runs](https://github.com/dinkuskit/accounts/actions/workflows/release.yml) show them.
+
+This page covers the EmDash Registry only. npm decides separately, by the trusted publisher set on `@dinkuskit/accounts`, whether the workflow's `publish-npm` job can publish.

@@ -11,6 +11,7 @@
     "faq": { "file": "./docs/registry-listing/faq.md" }
   },
   "release": {
+    "requires": { "env:emdash": ">=1.7.1" },
     "artifacts": {
       "icon": { "file": "./assets/listing/icon.png" }
     }
@@ -28,7 +29,8 @@
   "storage": {
     "shoppers": { "indexes": [], "uniqueIndexes": [] },
     "sign_in_codes": { "indexes": ["expiresAt"], "uniqueIndexes": [] },
-    "sessions": { "indexes": ["expiresAt"], "uniqueIndexes": [] }
+    "sessions": { "indexes": ["expiresAt"], "uniqueIndexes": [] },
+    "send_limits": { "indexes": ["expiresAt"], "uniqueIndexes": [] }
   },
   "admin": {
     "pages": [
