@@ -15,7 +15,10 @@ export async function accountsAdmin(route: SandboxedRouteContext): Promise<Block
   return {
     blocks: [
       { type: "header", text: "Shopper accounts" },
-      { type: "banner", variant: "default", title: "Shoppers can sign in with an emailed code", description: "A shopper enters their email, gets a 6-digit code from this store's email setup in EmDash, and stays signed in for 30 days. Each shopper keeps one delivery address and phone number for checkout. Shoppers can always check out as guests." },
+      {
+        type: "banner", variant: "default", title: "What shopper sign-in needs",
+        description: "Your storefront needs sign-in and account pages that use Accounts. Installing the plugin does not add them. Choose a sender in Settings > Email for the 6-digit codes. Shoppers can stay signed in for 30 days and save one delivery address and phone number. Guest checkout stays available.",
+      },
     ],
   };
 }
