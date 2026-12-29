@@ -3,7 +3,8 @@
 This guide follows the source on the default branch. Match your storefront to
 the [version installed on your site](https://github.com/dinkuskit/accounts/tags).
 The sign-in flow here requires a browser challenge. Read [Trying a code](#trying-a-code)
-before upgrading an existing integration.
+before upgrading an existing integration. For Template Store, check
+[which sign-in flow the store supports](checkout-compatibility.md).
 
 ## Shopper routes
 
