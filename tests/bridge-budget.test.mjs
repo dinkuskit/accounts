@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import plugin from "../dist/plugin.mjs";
-import { call, codeIn, countCalls, hook, meterBridge, SANDBOX_BRIDGE_LIMIT, sameSite, SESSION_HEADER, store } from "./support.mjs";
+import { call, codeIn, countCalls, hook, meterBridge, SANDBOX_BRIDGE_LIMIT, sameSite, SESSION_HEADER, store, withBridgeBudget } from "./support.mjs";
 
 test("bridge budget meter rejects the 31st bridge call in one invocation and resets between invocations", async () => {
   assert.equal(SANDBOX_BRIDGE_LIMIT, 30);
@@ -25,6 +25,49 @@ test("bridge budget meter rejects the 31st bridge call in one invocation and res
   assert.equal(second.calls, 30);
 });
 
+test("post-invocation assertion rejects even when a handler catches the 31st-call error and causes zero side effects", async () => {
+  const { ctx, sent } = store();
+  let swallowed = false;
+  await assert.rejects(
+    () => withBridgeBudget(ctx, { label: "swallowed-overflow" }, async meteredCtx => {
+      for (let i = 0; i < 30; i += 1) {
+        await meteredCtx.storage.shoppers.get(`shopper-${i}`);
+      }
+      try {
+        await meteredCtx.email.send({ to: "pat@example.test", subject: "Code", text: "123456" });
+      } catch {
+        swallowed = true;
+      }
+      try {
+        await meteredCtx.storage.sessions.compareAndSet("sess-overflow", null, { shopperId: "s1" });
+      } catch {
+        // Also swallowed; first overflow error must still be preserved.
+      }
+      return { ok: true };
+    }),
+    /swallowed-overflow: sandbox bridge call 31 exceeded 30 \(email\.send\)/,
+  );
+  assert.equal(swallowed, true);
+  assert.deepEqual(sent, [], "rejected 31st call must not send email");
+  assert.equal(ctx.storage.sessions.rows.size, 0, "rejected 32nd call must not mutate storage");
+
+  // Even when the handler throws a different non-budget error after exceeding budget, the budget error wins.
+  await assert.rejects(
+    () => withBridgeBudget(ctx, { label: "overflow-then-throw" }, async meteredCtx => {
+      for (let i = 0; i < 30; i += 1) {
+        await meteredCtx.storage.shoppers.get(`shopper-${i}`);
+      }
+      try {
+        await meteredCtx.email.send({ to: "pat@example.test", subject: "Code", text: "123456" });
+      } catch {
+        throw new Error("unrelated handler failure");
+      }
+    }),
+    /overflow-then-throw: sandbox bridge call 31 exceeded 30 \(email\.send\)/,
+  );
+  assert.deepEqual(sent, [], "rejected 31st call must have zero side effects");
+});
+
 test("countCalls enforces the 30-call default cap and key handlers stay within budget", async () => {
   const { ctx, sent } = store();
   const over = countCalls(ctx, { label: "countCalls-check" });
@@ -35,9 +78,15 @@ test("countCalls enforces the 30-call default cap and key handlers stay within b
     async () => over.ctx.storage.sessions.get("s-30"),
     /countCalls-check: sandbox bridge call 31 exceeded 30 \(sessions\.get\)/,
   );
+  assert.equal(over.counter.exceeded, true);
+  assert.throws(
+    () => over.assertWithinBudget(),
+    /countCalls-check: sandbox bridge call 31 exceeded 30 \(sessions\.get\)/,
+  );
 
   const installCount = countCalls(ctx, { label: "hook:plugin:install" });
   await hook(installCount.ctx, "plugin:install", {});
+  installCount.assertWithinBudget();
   assert.ok(installCount.counter.calls <= SANDBOX_BRIDGE_LIMIT);
 
   const activateCount = countCalls(ctx, { label: "hook:plugin:activate" });

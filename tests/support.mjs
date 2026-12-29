@@ -53,13 +53,16 @@ export const SANDBOX_BRIDGE_LIMIT = 30;
 /** Wraps a mock PluginContext to enforce EmDash's per-invocation 30-call sandbox bridge cap. */
 export function meterBridge(ctx, { limit = SANDBOX_BRIDGE_LIMIT, label = "sandbox invocation" } = {}) {
   let calls = 0;
+  let overflowError = null;
   const names = [];
   const take = (kind, key) => {
     calls += 1;
     const callName = `${kind}.${String(key)}`;
     names.push(callName);
     if (calls > limit) {
-      throw new Error(`${label}: sandbox bridge call ${calls} exceeded ${limit} (${callName})`);
+      const error = new Error(`${label}: sandbox bridge call ${calls} exceeded ${limit} (${callName})`);
+      if (!overflowError) overflowError = error;
+      throw error;
     }
   };
   const wrap = (target, kind) => {
@@ -95,23 +98,40 @@ export function meterBridge(ctx, { limit = SANDBOX_BRIDGE_LIMIT, label = "sandbo
     ...(ctx.users ? { users: wrap(ctx.users, "users") } : {}),
     ...(ctx.media ? { media: wrap(ctx.media, "media") } : {}),
   };
+  const assertWithinBudget = () => {
+    if (overflowError) throw overflowError;
+    if (calls > limit) {
+      throw new Error(`${label}: sandbox bridge calls ${calls} exceeded ${limit}`);
+    }
+  };
   return {
     ctx: metered,
     get calls() { return calls; },
+    get exceeded() { return overflowError !== null || calls > limit; },
+    get overflowError() { return overflowError; },
     names,
+    assertWithinBudget,
   };
+}
+
+export async function withBridgeBudget(ctx, options, fn) {
+  const meter = meterBridge(ctx, options);
+  try {
+    return await fn(meter.ctx, meter);
+  } finally {
+    meter.assertWithinBudget();
+  }
 }
 
 export const sameSite = { origin: SITE, "sec-fetch-site": "same-origin" };
 export const call = (ctx, name, { input, headers = sameSite, ip = null, url = `${SITE}/_emdash/api/plugins/dinkus-accounts/${name}`, method } = {}) => {
   const route = plugin.routes[name];
-  const metered = meterBridge(ctx, { label: `route:${name}` });
-  return route.handler({ input, request: { url, method: method ?? route.methods[0], headers }, requestMeta: { ip, userAgent: null, referer: null, geo: null } }, metered.ctx);
+  return withBridgeBudget(ctx, { label: `route:${name}` }, meteredCtx =>
+    route.handler({ input, request: { url, method: method ?? route.methods[0], headers }, requestMeta: { ip, userAgent: null, referer: null, geo: null } }, meteredCtx),
+  );
 };
-export const hook = (ctx, name, event = {}) => {
-  const metered = meterBridge(ctx, { label: `hook:${name}` });
-  return plugin.hooks[name](event, metered.ctx);
-};
+export const hook = (ctx, name, event = {}) =>
+  withBridgeBudget(ctx, { label: `hook:${name}` }, meteredCtx => plugin.hooks[name](event, meteredCtx));
 export const codeIn = message => message.text.match(/\b(\d{6})\b/)[1];
 
 export async function signIn(ctx, sent, email = "Pat@Example.test") {
@@ -129,8 +149,11 @@ export function countCalls(ctx, options = {}) {
   return {
     counter: {
       get calls() { return meter.calls; },
+      get exceeded() { return meter.exceeded; },
       names: meter.names,
+      assertWithinBudget: meter.assertWithinBudget,
     },
     ctx: meter.ctx,
+    assertWithinBudget: meter.assertWithinBudget,
   };
 }
