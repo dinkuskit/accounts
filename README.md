@@ -19,21 +19,21 @@ provides the pages shoppers visit.
 
 ## Building the storefront
 
-Use the [storefront guide](docs/storefront.md) for the
-[shopper routes](docs/storefront.md#shopper-routes),
-[cookies](docs/storefront.md#cookies-the-storefront-sets) and
-[limits](docs/storefront.md#limits). Check the [installed version](https://github.com/dinkuskit/accounts/tags)
+Use the [storefront guide](https://github.com/dinkuskit/accounts/blob/main/docs/storefront.md) for the
+[shopper routes](https://github.com/dinkuskit/accounts/blob/main/docs/storefront.md#shopper-routes),
+[cookies](https://github.com/dinkuskit/accounts/blob/main/docs/storefront.md#cookies-the-storefront-sets) and
+[limits](https://github.com/dinkuskit/accounts/blob/main/docs/storefront.md#limits). Check the [installed version](https://github.com/dinkuskit/accounts/tags)
 before integrating. On this branch, the browser that requests the code must
 also supply the challenge when verifying it.
 
 Accounts keeps one delivery address and one phone number per shopper.
 [Commerce](https://github.com/dinkuskit/commerce) owns orders and checkout.
 Shoppers use the store’s sign-in, separate from staff access to EmDash.
-See the [charter](docs/CHARTER.md) for the scope of order history.
+See the [charter](https://github.com/dinkuskit/accounts/blob/main/docs/CHARTER.md) for the scope of order history.
 
 ## Develop
 
-Use the Node version in [`.nvmrc`](.nvmrc). The runtime suite captures email locally.
+Use the Node version in [`.nvmrc`](https://github.com/dinkuskit/accounts/blob/main/.nvmrc). The runtime suite captures email locally.
 
 ```sh
 npm ci --ignore-scripts
@@ -42,4 +42,4 @@ npm test
 npm run test:runtime
 ```
 
-[Release process](docs/storefront.md#release) · [DinkusKit](https://github.com/dinkuskit) · MIT
+[Release process](https://github.com/dinkuskit/accounts/blob/main/docs/storefront.md#release) · [DinkusKit](https://github.com/dinkuskit) · MIT
