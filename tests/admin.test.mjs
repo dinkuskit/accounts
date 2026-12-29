@@ -2,8 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import plugin from "../dist/plugin.mjs";
 import { validateBlockResponse } from "@emdash-cms/blocks/server";
+import { withBridgeBudget } from "./support.mjs";
 
-const admin = plugin.routes.admin.handler;
+const admin = (route, ctx = {}) => withBridgeBudget(ctx, { label: "route:admin" }, meteredCtx => plugin.routes.admin.handler(route, meteredCtx));
 const route = (role, surface = "admin-page") => ({
   input: { type: "page_load" }, ui: { surface, locale: "en", direction: "ltr" },
   user: role === null ? undefined : { id: "u1", email: "staff@example.test", name: "Staff", role, createdAt: "" },

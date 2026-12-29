@@ -48,11 +48,90 @@ export function store({ email = true, failSend = false, site = SITE } = {}) {
   return { ctx, sent };
 }
 
+export const SANDBOX_BRIDGE_LIMIT = 30;
+
+/** Wraps a mock PluginContext to enforce EmDash's per-invocation 30-call sandbox bridge cap. */
+export function meterBridge(ctx, { limit = SANDBOX_BRIDGE_LIMIT, label = "sandbox invocation" } = {}) {
+  let calls = 0;
+  let overflowError = null;
+  const names = [];
+  const take = (kind, key) => {
+    calls += 1;
+    const callName = `${kind}.${String(key)}`;
+    names.push(callName);
+    if (calls > limit) {
+      const error = new Error(`${label}: sandbox bridge call ${calls} exceeded ${limit} (${callName})`);
+      if (!overflowError) overflowError = error;
+      throw error;
+    }
+  };
+  const wrap = (target, kind) => {
+    if (!target || typeof target !== "object") return target;
+    return new Proxy(target, {
+      get(object, key) {
+        const value = object[key];
+        if (typeof value !== "function") return value;
+        return (...args) => {
+          take(kind, key);
+          return value.apply(object, args);
+        };
+      },
+    });
+  };
+  const storage = ctx.storage && typeof ctx.storage === "object"
+    ? new Proxy(ctx.storage, {
+        get(object, name) {
+          const table = object[name];
+          return table && typeof table === "object" ? wrap(table, String(name)) : table;
+        },
+      })
+    : ctx.storage;
+  const metered = {
+    ...ctx,
+    ...(ctx.storage ? { storage } : {}),
+    ...(ctx.kv ? { kv: wrap(ctx.kv, "kv") } : {}),
+    ...(ctx.settings ? { settings: wrap(ctx.settings, "settings") } : {}),
+    ...(ctx.http ? { http: wrap(ctx.http, "http") } : {}),
+    ...(ctx.cron ? { cron: wrap(ctx.cron, "cron") } : {}),
+    ...(ctx.email ? { email: wrap(ctx.email, "email") } : {}),
+    ...(ctx.log ? { log: wrap(ctx.log, "log") } : {}),
+    ...(ctx.users ? { users: wrap(ctx.users, "users") } : {}),
+    ...(ctx.media ? { media: wrap(ctx.media, "media") } : {}),
+  };
+  const assertWithinBudget = () => {
+    if (overflowError) throw overflowError;
+    if (calls > limit) {
+      throw new Error(`${label}: sandbox bridge calls ${calls} exceeded ${limit}`);
+    }
+  };
+  return {
+    ctx: metered,
+    get calls() { return calls; },
+    get exceeded() { return overflowError !== null || calls > limit; },
+    get overflowError() { return overflowError; },
+    names,
+    assertWithinBudget,
+  };
+}
+
+export async function withBridgeBudget(ctx, options, fn) {
+  const meter = meterBridge(ctx, options);
+  try {
+    return await fn(meter.ctx, meter);
+  } finally {
+    meter.assertWithinBudget();
+  }
+}
+
 export const sameSite = { origin: SITE, "sec-fetch-site": "same-origin" };
 export const call = (ctx, name, { input, headers = sameSite, ip = null, url = `${SITE}/_emdash/api/plugins/dinkus-accounts/${name}`, method } = {}) => {
   const route = plugin.routes[name];
-  return route.handler({ input, request: { url, method: method ?? route.methods[0], headers }, requestMeta: { ip, userAgent: null, referer: null, geo: null } }, ctx);
+  return withBridgeBudget(ctx, { label: `route:${name}` }, meteredCtx =>
+    route.handler({ input, request: { url, method: method ?? route.methods[0], headers }, requestMeta: { ip, userAgent: null, referer: null, geo: null } }, meteredCtx),
+  );
 };
+export const hook = (ctx, name, event = {}) =>
+  withBridgeBudget(ctx, { label: `hook:${name}` }, meteredCtx => plugin.hooks[name](event, meteredCtx));
 export const codeIn = message => message.text.match(/\b(\d{6})\b/)[1];
 
 export async function signIn(ctx, sent, email = "Pat@Example.test") {
@@ -64,20 +143,17 @@ export async function signIn(ctx, sent, email = "Pat@Example.test") {
 }
 
 
-/** Every storage, email and cron call the plugin makes; each is one call against EmDash's sandbox limit. */
-export function countCalls(ctx) {
-  const counter = { calls: 0, names: [] };
-  const wrap = (target, label) => new Proxy(target, {
-    get(object, key) {
-      const value = object[key];
-      if (typeof value !== "function") return value;
-      return (...args) => {
-        counter.calls += 1;
-        counter.names.push(`${label}.${String(key)}`);
-        return value.apply(object, args);
-      };
+/** Every bridge call the plugin makes; each counts against EmDash's 30-call sandbox limit. */
+export function countCalls(ctx, options = {}) {
+  const meter = meterBridge(ctx, options);
+  return {
+    counter: {
+      get calls() { return meter.calls; },
+      get exceeded() { return meter.exceeded; },
+      names: meter.names,
+      assertWithinBudget: meter.assertWithinBudget,
     },
-  });
-  const storage = Object.fromEntries(Object.entries(ctx.storage).map(([name, rows]) => [name, wrap(rows, name)]));
-  return { counter, ctx: { ...ctx, storage, cron: wrap(ctx.cron, "cron"), email: ctx.email && wrap(ctx.email, "email") } };
+    ctx: meter.ctx,
+    assertWithinBudget: meter.assertWithinBudget,
+  };
 }

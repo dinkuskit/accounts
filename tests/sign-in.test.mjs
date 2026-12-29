@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import plugin from "../dist/plugin.mjs";
 
 import { clientNetwork } from "../src/shared.ts";
-import { call, codeIn, countCalls, sameSite, SESSION_HEADER, SITE, signIn, store } from "./support.mjs";
+import { call, codeIn, countCalls, hook, sameSite, SESSION_HEADER, SITE, signIn, store } from "./support.mjs";
 
 const declined = () => new Error("The email provider declined the message before accepting it");
 const codeRow = ctx => ctx.storage.sign_in_codes.rows.get("pat@example.test").value;
@@ -12,7 +12,7 @@ const limitRow = (ctx, key) => ctx.storage.send_limits.rows.get(sha256(key))?.va
 const wrongFor = code => (code === "000000" ? "111111" : "000000");
 const verify = (ctx, code, challenge, email = "pat@example.test") =>
   call(ctx, "sign-in/verify", { input: { email, code, ...(challenge === undefined ? {} : { challenge }) } });
-const cleanUp = ctx => plugin.hooks.cron({ name: "accounts-cleanup", scheduledAt: "" }, ctx);
+const cleanUp = ctx => hook(ctx, "cron", { name: "accounts-cleanup", scheduledAt: "" });
 const CODE_INVALID = { ok: false, error: { code: "CODE_INVALID", message: "That sign-in code is not right. Check the latest email, or ask for a new code." } };
 const sha256 = text => createHash("sha256").update(text).digest("hex");
 function timedOut() {
@@ -298,8 +298,8 @@ test("a code that could not be sent is cancelled and does not hold the wait", as
 test("expired codes, sessions and limits are cleared every 15 minutes", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-22T12:00:00Z") });
   const { ctx, sent } = store();
-  await plugin.hooks["plugin:install"]({}, ctx);
-  await plugin.hooks["plugin:activate"]({}, ctx);
+  await hook(ctx, "plugin:install", {});
+  await hook(ctx, "plugin:activate", {});
   assert.deepEqual(ctx.cron.scheduled, [["accounts-cleanup", "*/15 * * * *"]]);
   const { session } = await signIn(ctx, sent);
   t.mock.timers.tick(11 * 60_000);
@@ -308,7 +308,7 @@ test("expired codes, sessions and limits are cleared every 15 minutes", async t 
   assert.equal(ctx.storage.sign_in_codes.rows.size, 0);
   assert.equal(ctx.storage.send_limits.rows.size, 1, "a send still counts after its code is gone");
   t.mock.timers.tick(31 * 86400_000);
-  await plugin.hooks.cron({ name: "something-else", scheduledAt: "" }, ctx);
+  await hook(ctx, "cron", { name: "something-else", scheduledAt: "" });
   assert.equal(ctx.storage.sessions.rows.size, 1);
   await cleanUp(ctx);
   assert.equal(ctx.storage.sessions.rows.size, 0);
