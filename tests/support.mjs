@@ -48,10 +48,69 @@ export function store({ email = true, failSend = false, site = SITE } = {}) {
   return { ctx, sent };
 }
 
+export const SANDBOX_BRIDGE_LIMIT = 30;
+
+/** Wraps a mock PluginContext to enforce EmDash's per-invocation 30-call sandbox bridge cap. */
+export function meterBridge(ctx, { limit = SANDBOX_BRIDGE_LIMIT, label = "sandbox invocation" } = {}) {
+  let calls = 0;
+  const names = [];
+  const take = (kind, key) => {
+    calls += 1;
+    const callName = `${kind}.${String(key)}`;
+    names.push(callName);
+    if (calls > limit) {
+      throw new Error(`${label}: sandbox bridge call ${calls} exceeded ${limit} (${callName})`);
+    }
+  };
+  const wrap = (target, kind) => {
+    if (!target || typeof target !== "object") return target;
+    return new Proxy(target, {
+      get(object, key) {
+        const value = object[key];
+        if (typeof value !== "function") return value;
+        return (...args) => {
+          take(kind, key);
+          return value.apply(object, args);
+        };
+      },
+    });
+  };
+  const storage = ctx.storage && typeof ctx.storage === "object"
+    ? new Proxy(ctx.storage, {
+        get(object, name) {
+          const table = object[name];
+          return table && typeof table === "object" ? wrap(table, String(name)) : table;
+        },
+      })
+    : ctx.storage;
+  const metered = {
+    ...ctx,
+    ...(ctx.storage ? { storage } : {}),
+    ...(ctx.kv ? { kv: wrap(ctx.kv, "kv") } : {}),
+    ...(ctx.settings ? { settings: wrap(ctx.settings, "settings") } : {}),
+    ...(ctx.http ? { http: wrap(ctx.http, "http") } : {}),
+    ...(ctx.cron ? { cron: wrap(ctx.cron, "cron") } : {}),
+    ...(ctx.email ? { email: wrap(ctx.email, "email") } : {}),
+    ...(ctx.log ? { log: wrap(ctx.log, "log") } : {}),
+    ...(ctx.users ? { users: wrap(ctx.users, "users") } : {}),
+    ...(ctx.media ? { media: wrap(ctx.media, "media") } : {}),
+  };
+  return {
+    ctx: metered,
+    get calls() { return calls; },
+    names,
+  };
+}
+
 export const sameSite = { origin: SITE, "sec-fetch-site": "same-origin" };
 export const call = (ctx, name, { input, headers = sameSite, ip = null, url = `${SITE}/_emdash/api/plugins/dinkus-accounts/${name}`, method } = {}) => {
   const route = plugin.routes[name];
-  return route.handler({ input, request: { url, method: method ?? route.methods[0], headers }, requestMeta: { ip, userAgent: null, referer: null, geo: null } }, ctx);
+  const metered = meterBridge(ctx, { label: `route:${name}` });
+  return route.handler({ input, request: { url, method: method ?? route.methods[0], headers }, requestMeta: { ip, userAgent: null, referer: null, geo: null } }, metered.ctx);
+};
+export const hook = (ctx, name, event = {}) => {
+  const metered = meterBridge(ctx, { label: `hook:${name}` });
+  return plugin.hooks[name](event, metered.ctx);
 };
 export const codeIn = message => message.text.match(/\b(\d{6})\b/)[1];
 
@@ -64,20 +123,14 @@ export async function signIn(ctx, sent, email = "Pat@Example.test") {
 }
 
 
-/** Every storage, email and cron call the plugin makes; each is one call against EmDash's sandbox limit. */
-export function countCalls(ctx) {
-  const counter = { calls: 0, names: [] };
-  const wrap = (target, label) => new Proxy(target, {
-    get(object, key) {
-      const value = object[key];
-      if (typeof value !== "function") return value;
-      return (...args) => {
-        counter.calls += 1;
-        counter.names.push(`${label}.${String(key)}`);
-        return value.apply(object, args);
-      };
+/** Every bridge call the plugin makes; each counts against EmDash's 30-call sandbox limit. */
+export function countCalls(ctx, options = {}) {
+  const meter = meterBridge(ctx, options);
+  return {
+    counter: {
+      get calls() { return meter.calls; },
+      names: meter.names,
     },
-  });
-  const storage = Object.fromEntries(Object.entries(ctx.storage).map(([name, rows]) => [name, wrap(rows, name)]));
-  return { counter, ctx: { ...ctx, storage, cron: wrap(ctx.cron, "cron"), email: ctx.email && wrap(ctx.email, "email") } };
+    ctx: meter.ctx,
+  };
 }
