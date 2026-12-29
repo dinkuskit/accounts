@@ -13,18 +13,19 @@ provides the pages shoppers visit.
 1. Choose a sender in **Settings → Email**.
 2. Install **DinkusKit Accounts** (`dinkus-accounts`) from the EmDash Registry.
    The plugin uses `email:send` to deliver sign-in codes.
-3. On a compatible test storefront, sign in with a test address. Save a
-   delivery address, then start checkout to check the prefill. You can stop
-   before placing an order.
+3. On a test storefront, use an inbox you control. Signing in sends a
+   real code. Save a sample address and start checkout to check the prefill.
+   The address stays saved even if you leave without ordering.
 
 ## Building the storefront
 
 Use the [storefront guide](https://github.com/dinkuskit/accounts/blob/main/docs/storefront.md) for the
 [shopper routes](https://github.com/dinkuskit/accounts/blob/main/docs/storefront.md#shopper-routes),
 [cookies](https://github.com/dinkuskit/accounts/blob/main/docs/storefront.md#cookies-the-storefront-sets) and
-[limits](https://github.com/dinkuskit/accounts/blob/main/docs/storefront.md#limits). Check the [installed version](https://github.com/dinkuskit/accounts/tags)
-before integrating. On this branch, the browser that requests the code must
-also supply the challenge when verifying it.
+[limits](https://github.com/dinkuskit/accounts/blob/main/docs/storefront.md#limits). The guide follows current source.
+The browser that requests the code must return the challenge when verifying
+it. Check the [release you installed](https://github.com/dinkuskit/accounts/tags)
+before integrating. Version 0.2.0 predates this browser requirement.
 
 Accounts keeps one delivery address and one phone number per shopper.
 [Commerce](https://github.com/dinkuskit/commerce) owns orders and checkout.
